@@ -30,7 +30,7 @@
 ```bash
 conda create -n nascryst python=3.12
 conda activate nascryst
-pip install numpy numba cupy-cuda12x torch PySide6
+pip install numpy numba cupy-cuda12x torch
 pip install gguf
 ```
 
