@@ -1,4 +1,4 @@
-# （钠是结晶）NaSCryst
+# NaSCryst（钠是结晶的）
 
 **逐张量量化灵敏度分析 + 全局最优 GGUF 量化配置求解。**
 
@@ -86,8 +86,6 @@ python ga_optimize.py \
   --devices 0 \
   --out optimized.gguf
 ```
-
-双击张量加入曲线，实线为 ΔKL，虚线为 Δ体积。
 
 ## 主要参数
 
