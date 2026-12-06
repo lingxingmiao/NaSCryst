@@ -1,0 +1,16 @@
+__pycache__/
+*.pyc
+*.pyo
+*.bak*
+*.log
+*.err
+*.gguf
+*.kld
+*.json
+!sensitivity.json.example
+work/
+cand/
+fast_tmp/
+*.egg-info/
+.DS_Store
+.env
