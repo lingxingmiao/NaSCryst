@@ -64,6 +64,8 @@ def parse_args():
     p.add_argument("--workers", type=int, default=8, help="并行评估数（默认8，充分利用GPU）")
     p.add_argument("--cand-dir", default="Z:\\ga_opt_cand",
                    help="候选文件目录（默认 F:\\ga_opt_cand；内存盘稀疏会爆）")
+    p.add_argument("--enable-nvfp4", action="store_true",
+                   help="启用 NVFP4（原版 llama.cpp 不能加载，仅补丁版可用）")
     p.add_argument("--no-rebuild", action="store_true",
                    help="不重建灵敏度表（用已有的 sensitivity.json）")
     return p.parse_args()
@@ -79,8 +81,8 @@ def build_sensitivity(R, wd: Path, no_rebuild: bool):
         return sf
 
     log(f"构建灵敏度表（{len(R.slots)} 张量 × 类型）…")
-    types = [t for t in C.CANDIDATE_TYPES
-             if t not in C.TERNARY_TYPES and t not in ("F16", "BF16")]
+    types = [t for t in C.active_candidate_types()
+             if t not in ("F16", "BF16")]
     names = [s.name for s in R.slots
              if s.quantizable and s.n_per_row % 256 == 0]
     total = len(names) * len(types)
@@ -161,6 +163,9 @@ def assemble_config(R, asm, genes, src, out_path):
 
 def main():
     a = parse_args()
+    C.set_nvfp4_enabled(a.enable_nvfp4)
+    if a.enable_nvfp4:
+        log("已启用 NVFP4（需要补丁版 llama.cpp）")
     wd = Path(a.workdir)
     wd.mkdir(parents=True, exist_ok=True)
     devices = tuple(int(x) for x in str(a.devices).split(",") if x.strip())

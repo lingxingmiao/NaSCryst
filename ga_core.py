@@ -136,11 +136,31 @@ def set_ternary_enabled(on: bool):
     return ENABLE_TERNARY
 
 
+TERNARY_TYPES = ("TQ1_0", "TQ2_0")
+
+# ============================================================ NVFP4 开关
+# NVFP4 只有打过补丁的新版 llama.cpp 能加载；原版不支持。
+# 默认关闭，需要时用 --enable-nvfp4 打开。
+NVFP4_TYPES = ("NVFP4",)
+ENABLE_NVFP4 = False
+
+
+def set_nvfp4_enabled(on: bool):
+    global ENABLE_NVFP4
+    ENABLE_NVFP4 = bool(on)
+    return ENABLE_NVFP4
+
+
 def active_candidate_types():
-    """当前实际可用的候选类型（受开关影响）。"""
-    if ENABLE_TERNARY:
-        return list(CANDIDATE_TYPES)
-    return [t for t in CANDIDATE_TYPES if t not in TERNARY_TYPES]
+    """当前可用候选（受 TQ / NVFP4 开关影响）。"""
+    out = []
+    for t in CANDIDATE_TYPES:
+        if t in TERNARY_TYPES and not ENABLE_TERNARY:
+            continue
+        if t in NVFP4_TYPES and not ENABLE_NVFP4:
+            continue
+        out.append(t)
+    return out
 
 
 CANDIDATE_TYPES = [
@@ -302,6 +322,8 @@ class TensorSlot:
         out = []
         for nm in CANDIDATE_TYPES:
             if nm in TERNARY_TYPES and not ENABLE_TERNARY:
+                continue
+            if nm in NVFP4_TYPES and not ENABLE_NVFP4:
                 continue
             qt = type_of(nm)
             if self.nbytes_for(qt) > 0:

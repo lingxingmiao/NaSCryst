@@ -94,6 +94,7 @@ python ga_optimize.py \
 | `--workers` | 并行评估数 | 8 |
 | `--devices` | GPU 编号 | 0 |
 | `--cand-dir` | 临时候选目录 | `Z:\ga_opt_cand` |
+| `--enable-nvfp4` | 启用 NVFP4（原版 llama.cpp 不支持，默认关） | 否 |
 | `--no-rebuild` | 复用已有灵敏度表 | 否 |
 
 ## llama.cpp 补丁
