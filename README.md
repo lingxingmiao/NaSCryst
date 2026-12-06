@@ -1,4 +1,4 @@
-# NaSCryst
+# （钠是结晶）NaSCryst
 
 **逐张量量化灵敏度分析 + 全局最优 GGUF 量化配置求解。**
 
@@ -35,6 +35,17 @@ pip install gguf
 ```
 
 需要 [llama.cpp](https://github.com/ggml-org/llama.cpp) 的 `llama-quantize`、`llama-perplexity`、`llama-imatrix`。
+
+### 临时目录说明
+
+优化过程会频繁生成、评估并删除临时 GGUF 文件，I/O 压力大。推荐使用 **内存盘**（如 ImDisk/RamDisk）或 **PCIe 5.0 及以上固态硬盘**作为 `--workdir` 和 `--cand-dir`。
+
+```bash
+# 示例：内存盘
+--workdir Z:\sens --cand-dir Z:\ga_opt_cand
+# 示例：PCIe 5.0 SSD
+--workdir F:\nascryst\work --cand-dir F:\nascryst\cand
+```
 
 ### 2. 生成 imatrix 与 KL 基准
 
