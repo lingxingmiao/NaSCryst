@@ -76,12 +76,6 @@ python ga_optimize.py \
   --out optimized.gguf
 ```
 
-### 5. 可视化（可选）
-
-```bash
-python ga_sens_gui.py
-```
-
 双击张量加入曲线，实线为 ΔKL，虚线为 Δ体积。
 
 ## 主要参数
@@ -123,7 +117,6 @@ cmake --build <build-dir> -j
 ```
 ga_optimize.py          # 主程序：灵敏度 + 贪心 + 收尾 + 紧凑导出
 ga_sensitivity_fast.py  # 快速灵敏度（稀疏原位改写）
-ga_sens_gui.py          # PySide6 可视化
 ga_sparse.py            # NTFS 稀疏文件工具
 ga_core.py              # 张量池、编码器、KL 评估器
 ga_q1.py / ga_q2_f8.py / ga_tq.py  # 新量化类型编码
