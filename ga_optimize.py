@@ -66,7 +66,9 @@ def parse_args():
     p.add_argument("--cand-dir", default="Z:\\ga_opt_cand",
                    help="候选文件目录（默认 F:\\ga_opt_cand；内存盘稀疏会爆）")
     p.add_argument("--disable-tq", action="store_true",
-                   help="禁用 TQ1_0/TQ2_0（默认启用；补丁版 llama.cpp 可加载）")
+                   help="禁用 TQ1_0（默认启用；体积更小）")
+    p.add_argument("--enable-tq2", action="store_true",
+                   help="启用 TQ2_0（解码更快但体积大约+22%，精度与TQ1_0相同）")
     p.add_argument("--enable-nvfp4", action="store_true",
                    help="启用 NVFP4（原版 llama.cpp 不能加载，仅补丁版可用）")
     p.add_argument("--no-rebuild", action="store_true",
@@ -167,6 +169,7 @@ def assemble_config(R, asm, genes, src, out_path):
 def main():
     a = parse_args()
     C.set_ternary_enabled(not a.disable_tq)
+    C.set_tq2_enabled(a.enable_tq2)
     C.set_nvfp4_enabled(a.enable_nvfp4)
     if a.enable_nvfp4:
         log("已启用 NVFP4（需要补丁版 llama.cpp）")

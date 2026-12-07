@@ -126,7 +126,16 @@ def set_sparse_enabled(on: bool):
 
 
 TERNARY_TYPES = ("TQ1_0", "TQ2_0")
-ENABLE_TERNARY = True        # 全局开关；TQ 已验证 llama.cpp 可加载
+ENABLE_TERNARY = True        # TQ1_0 默认开（体积更小）
+# TQ2_0 与 TQ1_0 量化精度相同，但打包更简单、解码更快（体积大约 22%）
+# 默认关闭，用户可用 --enable-tq2 开启
+ENABLE_TQ2 = False
+
+
+def set_tq2_enabled(on: bool):
+    global ENABLE_TQ2
+    ENABLE_TQ2 = bool(on)
+    return ENABLE_TQ2
 
 
 def set_ternary_enabled(on: bool):
@@ -156,6 +165,8 @@ def active_candidate_types():
     out = []
     for t in CANDIDATE_TYPES:
         if t in TERNARY_TYPES and not ENABLE_TERNARY:
+            continue
+        if t == "TQ2_0" and not ENABLE_TQ2:
             continue
         if t in NVFP4_TYPES and not ENABLE_NVFP4:
             continue
@@ -322,6 +333,8 @@ class TensorSlot:
         out = []
         for nm in CANDIDATE_TYPES:
             if nm in TERNARY_TYPES and not ENABLE_TERNARY:
+                continue
+            if nm == "TQ2_0" and not ENABLE_TQ2:
                 continue
             if nm in NVFP4_TYPES and not ENABLE_NVFP4:
                 continue
