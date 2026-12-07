@@ -126,7 +126,7 @@ def set_sparse_enabled(on: bool):
 
 
 TERNARY_TYPES = ("TQ1_0", "TQ2_0")
-ENABLE_TERNARY = False       # 全局开关；GA/GUI 可覆盖
+ENABLE_TERNARY = True        # 全局开关；TQ 已验证 llama.cpp 可加载
 
 
 def set_ternary_enabled(on: bool):

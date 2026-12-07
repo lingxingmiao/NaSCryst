@@ -54,16 +54,19 @@ def parse_args():
                    help="超过目标的最大比例（默认自动=最大非词表层BF16体积/目标）")
     p.add_argument("--under-tol", type=float, default=None,
                    help="低于目标的最大比例（默认自动=最大非词表层BF16体积/目标）")
-    p.add_argument("--base-type", default="IQ3_XXS", help="起始量化类型")
+    p.add_argument("--base-type", default=None,
+                   help="起始量化类型（默认根据目标体积自动选择）")
     p.add_argument("--rounds", type=int, default=3, help="贪心轮数")
-    p.add_argument("--iters-per-round", type=int, default=200,
-                   help="每轮最多尝试的候选数")
+    p.add_argument("--iters-per-round", type=int, default=0,
+                   help="每轮最多尝试的候选数（0=自动=张量数×类型数）")
     p.add_argument("--out", default=None, help="输出 GGUF 路径")
     p.add_argument("--chunks", type=int, default=4, help="KL chunks")
     p.add_argument("--devices", default="0", help="GPU 编号（默认只用 CUDA0=V100；P100 不支持部分新量化类型）")
     p.add_argument("--workers", type=int, default=8, help="并行评估数（默认8，充分利用GPU）")
     p.add_argument("--cand-dir", default="Z:\\ga_opt_cand",
                    help="候选文件目录（默认 F:\\ga_opt_cand；内存盘稀疏会爆）")
+    p.add_argument("--disable-tq", action="store_true",
+                   help="禁用 TQ1_0/TQ2_0（默认启用；补丁版 llama.cpp 可加载）")
     p.add_argument("--enable-nvfp4", action="store_true",
                    help="启用 NVFP4（原版 llama.cpp 不能加载，仅补丁版可用）")
     p.add_argument("--no-rebuild", action="store_true",
@@ -163,6 +166,7 @@ def assemble_config(R, asm, genes, src, out_path):
 
 def main():
     a = parse_args()
+    C.set_ternary_enabled(not a.disable_tq)
     C.set_nvfp4_enabled(a.enable_nvfp4)
     if a.enable_nvfp4:
         log("已启用 NVFP4（需要补丁版 llama.cpp）")
@@ -190,6 +194,35 @@ def main():
     log(f"目标 {a.target_mib:.1f} MiB，允许范围 {lo_mib:.1f}~{hi_mib:.1f} MiB "
         f"(-{under_tol*100:.2f}% / +{over_tol*100:.2f}%)")
 
+    # 自动选基准类型：根据目标体积选最接近（略低）的全模型量化体积
+    if a.base_type is None:
+        sf0 = wd / "sensitivity.json"
+        auto = None
+        if sf0.exists():
+            try:
+                d0 = json.loads(sf0.read_text(encoding="utf-8"))
+                from collections import defaultdict
+                ds = defaultdict(list)
+                for key, v in d0["results"].items():
+                    if v.get("dsize") is not None:
+                        nm, tp = key.rsplit("|", 1)
+                        ds[tp].append(v["dsize"])
+                # 用 IQ3_XXS 作参考体积（从 fast_base 或固定估算）
+                ref = 673 * 1048576
+                cands = [(tp, ref + sum(v)) for tp, v in ds.items() if len(v) >= 200]
+                cands.append(("IQ3_XXS", ref))
+                # 选体积 <= 目标且最大的
+                fits = [(tp, sz) for tp, sz in cands
+                        if sz <= a.target_mib * 1048576]
+                if fits:
+                    auto = max(fits, key=lambda x: x[1])[0]
+                else:
+                    auto = min(cands, key=lambda x: abs(x[1] - a.target_mib*1048576))[0]
+            except Exception:
+                pass
+        a.base_type = auto or "IQ3_XXS"
+        log(f"自动选择基准类型: {a.base_type}（目标 {a.target_mib:.0f} MiB）")
+
     # 评估器
     R = FastSensitivity(a.src, a.imatrix, a.calib, wd,
                         base_type=a.base_type, chunks=a.chunks,
@@ -214,11 +247,17 @@ def main():
         assemble_config(R, asm, genes, a.src, base_file)
         R.base_state = dict(asm._state[str(base_file)])
     cur_kl = R.kl_base
-    base_size = sum(
-        s.nrows * (s.n_per_row // 256) * 98
-        if s.quantizable and s.n_per_row % 256 == 0 else s.src_nbytes
-        for s in R.slots)
-    log(f"基准 KL={cur_kl:.6f}, 体积约 {base_size/1048576:.1f} MiB")
+
+    # 紧凑布局真实大小（精确）：提前定义，供基准和收尾共用
+    _tmp_pool = type("P", (), {"get": lambda *a: b"", "has": lambda *a: True})()
+    _tmp_asm = C.Assembler(R.lr, R.slots, _tmp_pool, log=lambda m: None)
+
+    def compact_size_of(g):
+        _, wsz = _tmp_asm.compute_layout(g)
+        return _tmp_asm._head_size(g) + wsz
+
+    base_size = compact_size_of(genes)
+    log(f"基准 KL={cur_kl:.6f}, 体积 {base_size/1048576:.1f} MiB")
 
     # 灵敏度表
     sf = build_sensitivity(R, wd, a.no_rebuild)
@@ -230,7 +269,13 @@ def main():
     for rnd in range(a.rounds):
         log(f"=== 第 {rnd+1}/{a.rounds} 轮贪心（批量并行） ===")
         flat = load_candidates(sf, R.kl_base, genes)
-        log(f"候选 {len(flat)} 个，本轮最多尝试 {a.iters_per_round} 个")
+        iters = a.iters_per_round
+        if iters <= 0:
+            n_types = len(C.active_candidate_types())
+            n_q = sum(1 for s0 in R.slots if s0.quantizable and s0.n_per_row % 256 == 0)
+            iters = n_q * n_types
+        log(f"候选 {len(flat)} 个，本轮最多尝试 {iters} 个 "
+            f"(张量×类型 = {sum(1 for s0 in R.slots if s0.quantizable and s0.n_per_row%256==0)}×{len(C.active_candidate_types())})")
 
         # 确保基准文件 state 存在
         if str(base_file) not in asm._state:
@@ -244,7 +289,7 @@ def main():
         batch = max(2, a.workers)
         tried = set()
 
-        for batch_start in range(0, min(a.iters_per_round, len(flat)), batch):
+        for batch_start in range(0, min(iters, len(flat)), batch):
             batch_items = []
             batch_paths = []
             batch_gen = []
@@ -324,7 +369,7 @@ def main():
                 st = asm._state[str(base_file)]
 
             log(f"  批次 {batch_start//batch+1}: "
-                f"已尝试 {min(batch_start+batch, a.iters_per_round)}, "
+                f"已尝试 {min(batch_start+batch, iters)}, "
                 f"接受 {accepted}, KL {cur_kl:.6f}, "
                 f"耗时 {(time.time()-t0)/60:.1f} 分")
 
@@ -334,14 +379,6 @@ def main():
         if accepted == 0:
             log("本轮无改进，停止")
             break
-
-    # 紧凑布局真实大小（精确）：head + weight
-    _tmp_pool = type("P", (), {"get": lambda *a: b"", "has": lambda *a: True})()
-    _tmp_asm = C.Assembler(R.lr, R.slots, _tmp_pool, log=lambda m: None)
-
-    def compact_size_of(g):
-        _, wsz = _tmp_asm.compute_layout(g)
-        return _tmp_asm._head_size(g) + wsz
 
     base_size = compact_size_of(genes)
 
