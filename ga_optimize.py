@@ -171,8 +171,16 @@ def assemble_config(R, asm, genes, src, out_path):
         if data is None:
             continue
         SP.write_at(out_path, st["head_len"] + st["data_off"][s.name], data)
+        # 混合档（Q2_K~Q6_K）：写入 tensor_info 的必须是实际子类型，
+        # 否则 llama.cpp 按档位类型解码实际字节 → KL=nan
+        try:
+            actual = C.actual_type_for(s, tn)
+            if not isinstance(actual, str):
+                actual = getattr(actual, "name", str(actual))
+        except Exception:
+            actual = tn
         SP.write_at(out_path, st["ti_pos"][s.name],
-                    struct.pack("<I", int(C.type_of(tn))))
+                    struct.pack("<I", int(C.type_of(actual))))
     return st
 
 
@@ -264,9 +272,11 @@ def main():
                                 "Q4_0":1039.8, "Q4_1":1146.5, "Q5_0":1253.3,
                                 "Q5_K":1253.3, "Q5_1":1360.0, "Q6_K":1480.1,
                                 "Q8_0":1893.8}
+                    # 直接用官方实测体积表，不依赖灵敏度表的 dsize
                     avail = [t for t in official
-                             if t in set(x[0] for x in cands)
-                             and (a.enable_q2_0 or t != "Q2_0")]
+                             if (a.enable_q2_0 or t != "Q2_0")
+                             and (not a.no_kquant or t not in KQUANTS)
+                             and t in set(C.active_candidate_types())]
                     auto = min(avail, key=lambda t: abs(official[t] - a.target_mib))
                 else:
                     auto = min(cands, key=lambda x: abs(x[1] - target_b))[0]
@@ -397,13 +407,25 @@ def main():
                     if data is None:
                         continue
                     SP.write_at(pf, pst["head_len"] + pst["data_off"][s0.name], data)
+                    try:
+                        act = C.actual_type_for(s0, tn)
+                        if not isinstance(act, str):
+                            act = getattr(act, "name", str(act))
+                    except Exception:
+                        act = tn
                     SP.write_at(pf, pst["ti_pos"][s0.name],
-                                struct.pack("<I", int(C.type_of(tn))))
+                                struct.pack("<I", int(C.type_of(act))))
                 # 改目标张量
                 data = R._encode(name, tp)
                 SP.write_at(pf, pst["head_len"] + pst["data_off"][name], data)
+                try:
+                    act = C.actual_type_for(R.by_name[name], tp)
+                    if not isinstance(act, str):
+                        act = getattr(act, "name", str(act))
+                except Exception:
+                    act = tp
                 SP.write_at(pf, pst["ti_pos"][name],
-                            struct.pack("<I", int(C.type_of(tp))))
+                            struct.pack("<I", int(C.type_of(act))))
                 batch_paths.append(pf)
                 batch_gen.append((name, tp, new_size))
 

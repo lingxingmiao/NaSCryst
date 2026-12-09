@@ -426,9 +426,9 @@ def actual_type_for(slot, tname: str):
             "arch": getattr(slot, "arch", "") or "",
         }
         name = KQ.kquant_type_for(slot.name, tname, slot.shape, info)
-        return QT[name]
+        return name if isinstance(name, str) else getattr(name, "name", str(name))
     except Exception:
-        return base
+        return tname if isinstance(tname, str) else tname.name
 
 
 KQUANT_TIERS_NAMES = frozenset({
