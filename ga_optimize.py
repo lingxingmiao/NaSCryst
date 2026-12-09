@@ -65,14 +65,18 @@ def parse_args():
     p.add_argument("--workers", type=int, default=8, help="并行评估数（默认8，充分利用GPU）")
     p.add_argument("--cand-dir", default="Z:\\ga_opt_cand",
                    help="候选文件目录（默认 F:\\ga_opt_cand；内存盘稀疏会爆）")
+    p.add_argument("--allow-kquant", action="store_true",
+                   help="允许 K-quant 混合档（默认禁用；逐张量优化只用纯类型）")
     p.add_argument("--disable-tq", action="store_true",
                    help="禁用 TQ1_0（默认启用；体积更小）")
     p.add_argument("--enable-tq2", action="store_true",
-                   help="启用 TQ2_0（解码更快但体积大约+22%，精度与TQ1_0相同）")
+                   help="启用 TQ2_0（解码更快但体积大约+22%%，精度与TQ1_0相同）")
     p.add_argument("--enable-nvfp4", action="store_true",
                    help="启用 NVFP4（原版 llama.cpp 不能加载，仅补丁版可用）")
     p.add_argument("--no-rebuild", action="store_true",
                    help="不重建灵敏度表（用已有的 sensitivity.json）")
+    p.add_argument("--resume", action="store_true",
+                   help="从 opt_best.json 的 genes 续跑（断点恢复）")
     return p.parse_args()
 
 
@@ -168,6 +172,14 @@ def assemble_config(R, asm, genes, src, out_path):
 
 def main():
     a = parse_args()
+    # K-quant (Q2_K/Q3_K/Q4_K/Q5_K/Q6_K) 是 llama.cpp 混合档位，
+    # 与逐张量精确控制冲突，默认从候选中排除
+    if not a.allow_kquant:
+        from ga_core import KQUANT_TYPES
+        import ga_core as _C
+        _orig_active = _C.active_candidate_types
+        _C.active_candidate_types = lambda: [t for t in _orig_active()
+                                              if t not in KQUANT_TYPES]
     C.set_ternary_enabled(not a.disable_tq)
     C.set_tq2_enabled(a.enable_tq2)
     C.set_nvfp4_enabled(a.enable_nvfp4)
@@ -212,15 +224,29 @@ def main():
                         ds[tp].append(v["dsize"])
                 # 用 IQ3_XXS 作参考体积（从 fast_base 或固定估算）
                 ref = 673 * 1048576
-                cands = [(tp, ref + sum(v)) for tp, v in ds.items() if len(v) >= 200]
+                # K-quant 是 llama.cpp 混合档位，与逐张量控制冲突。
+                # 低于 4bpw 只用 IQ 系列（纯量化类型）。
+                KQUANTS = {"Q2_K", "Q3_K", "Q4_K", "Q5_K", "Q6_K", "Q8_K"}
+                cands = [(tp, ref + sum(v)) for tp, v in ds.items()
+                         if len(v) >= 200 and tp not in KQUANTS]
                 cands.append(("IQ3_XXS", ref))
                 # 选体积 <= 目标且最大的
                 fits = [(tp, sz) for tp, sz in cands
                         if sz <= a.target_mib * 1048576]
+                # 在体积 <= target*1.05 的档里，选 KL 最低的
+                # （从灵敏度表读该类型全模型的平均 KL）
+                def avg_kl(tp):
+                    vals = [v["kl"] for k, v in d0["results"].items()
+                            if k.endswith("|" + tp) and v.get("kl") is not None]
+                    import math
+                    vals = [x for x in vals if not math.isnan(x)]
+                    return sum(vals)/len(vals) if vals else 999.0
+                fits = [(tp, sz) for tp, sz in cands
+                        if sz <= a.target_mib * 1048576 * 1.05]
                 if fits:
-                    auto = max(fits, key=lambda x: x[1])[0]
+                    auto = min(fits, key=lambda x: avg_kl(x[0]))[0]
                 else:
-                    auto = min(cands, key=lambda x: abs(x[1] - a.target_mib*1048576))[0]
+                    auto = min(cands, key=lambda x: avg_kl(x[0]))[0]
             except Exception:
                 pass
         a.base_type = auto or "IQ3_XXS"
@@ -231,15 +257,30 @@ def main():
                         base_type=a.base_type, chunks=a.chunks,
                         devices=devices, workers=a.workers, log=log)
 
+    # 断点恢复：把 opt_best.json 的 genes 作为起点
+    resume_genes = None
+    if a.resume:
+        bf = wd / "opt_best.json"
+        if bf.exists():
+            try:
+                resume_genes = json.loads(bf.read_text(encoding="utf-8"))["genes"]
+                log(f"断点恢复: {bf}, KL={json.loads(bf.read_text(encoding='utf-8')).get('kl')}")
+            except Exception as e:
+                log(f"断点读取失败: {e}，从头开始")
+        else:
+            log("无 opt_best.json，从头开始")
+
     # 基准文件
     asm = C.SparseAssembler(R.lr, R.slots, None, log=log)
     base_file = wd / "opt_base.gguf"
+    if a.resume and resume_genes is not None and base_file.exists():
+        base_file.unlink()   # 强制按断点 genes 重建
     if not base_file.exists():
         log("构建基准配置…")
-        genes = dict(R.base_genes)
+        genes = dict(resume_genes) if resume_genes else dict(R.base_genes)
         assemble_config(R, asm, genes, a.src, base_file)
     else:
-        genes = dict(R.base_genes)
+        genes = dict(resume_genes) if resume_genes else dict(R.base_genes)
 
     R.base = base_file
     R.kl_base = R.ev.eval_one(base_file)

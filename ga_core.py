@@ -150,6 +150,9 @@ TERNARY_TYPES = ("TQ1_0", "TQ2_0")
 # ============================================================ NVFP4 开关
 # NVFP4 只有打过补丁的新版 llama.cpp 能加载；原版不支持。
 # 默认关闭，需要时用 --enable-nvfp4 打开。
+# K-quant 混合档位（llama.cpp 自动按重要性分配类型，与逐张量精确控制冲突）
+KQUANT_TYPES = ("Q2_K", "Q3_K", "Q4_K", "Q5_K", "Q6_K", "Q8_K")
+
 NVFP4_TYPES = ("NVFP4",)
 ENABLE_NVFP4 = False
 
@@ -995,7 +998,7 @@ class KLEvaluator:
     """
 
     def __init__(self, perp_exe: str, calib_txt: str, n_ctx=512, chunks=8,
-                 ngl=99, devices=(0,), workers=4, log=None):
+                 ngl=99, devices=(0,), workers=4, log=None, threads=4):
         self.perp = perp_exe
         self.calib = calib_txt
         self.n_ctx = n_ctx
@@ -1004,6 +1007,7 @@ class KLEvaluator:
         self.devices = list(devices) or [0]
         self.workers = max(1, workers)
         self.log = log or (lambda *a: None)
+        self.threads = threads
         self._base_kld = None
         self.n_evals = 0
         self.last_error = ""
