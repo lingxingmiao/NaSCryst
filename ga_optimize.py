@@ -65,8 +65,8 @@ def parse_args():
     p.add_argument("--workers", type=int, default=8, help="并行评估数（默认8，充分利用GPU）")
     p.add_argument("--cand-dir", default="Z:\\ga_opt_cand",
                    help="候选文件目录（默认 F:\\ga_opt_cand；内存盘稀疏会爆）")
-    p.add_argument("--allow-kquant", action="store_true",
-                   help="允许 K-quant 混合档（默认禁用；逐张量优化只用纯类型）")
+    p.add_argument("--no-kquant", action="store_true",
+                   help="禁用 K-quant 混合档（默认启用；Q2_K~Q6_K 可参与优化）")
     p.add_argument("--disable-tq", action="store_true",
                    help="禁用 TQ1_0（默认启用；体积更小）")
     p.add_argument("--enable-tq2", action="store_true",
@@ -174,7 +174,7 @@ def main():
     a = parse_args()
     # K-quant (Q2_K/Q3_K/Q4_K/Q5_K/Q6_K) 是 llama.cpp 混合档位，
     # 与逐张量精确控制冲突，默认从候选中排除
-    if not a.allow_kquant:
+    if a.no_kquant:
         from ga_core import KQUANT_TYPES
         import ga_core as _C
         _orig_active = _C.active_candidate_types
@@ -228,7 +228,7 @@ def main():
                 # 低于 4bpw 只用 IQ 系列（纯量化类型）。
                 KQUANTS = {"Q2_K", "Q3_K", "Q4_K", "Q5_K", "Q6_K", "Q8_K"}
                 cands = [(tp, ref + sum(v)) for tp, v in ds.items()
-                         if len(v) >= 200 and tp not in KQUANTS]
+                         if len(v) >= 200 and (a.no_kquant or tp not in KQUANTS)]
                 cands.append(("IQ3_XXS", ref))
                 # 选体积 <= 目标且最大的
                 fits = [(tp, sz) for tp, sz in cands
