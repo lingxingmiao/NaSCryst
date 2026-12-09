@@ -327,6 +327,13 @@ class TensorSlot:
     src_nbytes: int
     quantizable: bool          # False 表示必须保持原类型
 
+    # 模型级元信息（K-quant 混合档选档用；build_slots() 中统一填入）
+    n_layers: int = 0
+    n_gqa: int = 1
+    n_expert: int = 0
+    tied_embeddings: bool = False
+    arch: str = ""
+
     # 每种候选类型的 (nbytes, row_bytes)
     sizing: dict = field(default_factory=dict)
 
@@ -379,10 +386,55 @@ def build_slots(reader: gguf_lite.LiteReader) -> list[TensorSlot]:
             src_nbytes=nbytes, quantizable=G.allows_quant(lt.name),
         )
         slots.append(slot)
+
+    # ---- 模型级元信息：K-quant 混合档选档需要 ----
+    try:
+        import ga_kquant as KQ
+        info = KQ.model_info_from_slots(slots)
+        for s in slots:
+            s.n_layers = info["n_layers"]
+            s.n_gqa = info["n_gqa"]
+            s.n_expert = info["n_expert"]
+            s.tied_embeddings = info["tied_embeddings"]
+            s.arch = info["arch"] or reader.arch
+    except Exception:
+        pass  # ga_kquant 不可用时保持默认值，不影响其他流程
     return slots
 
 
 # ============================================================ 张量池
+
+
+# ============================================================ K-quant 混合档
+# llama.cpp 的 Q2_K/Q3_K_M/Q4_K_M/... 只是默认类型，实际张量类型由
+# llama_tensor_get_type_impl() 按 category + 层号 + n_gqa 决定。
+# 这里用同一个函数保证「选档 -> 实际类型 -> 字节数 -> GGUF type 字段」一致。
+def actual_type_for(slot, tname: str):
+    """返回该张量在目标档位下真正应该使用的 ggml 类型。"""
+    base = type_of(tname)
+    if tname not in KQUANT_TIERS_NAMES:
+        return base
+    if not getattr(slot, "quantizable", True):
+        return base  # norm 等张量保持原类型（llama-quantize 也不量化）
+    try:
+        import ga_kquant as KQ
+        info = {
+            "n_layers": getattr(slot, "n_layers", 0) or 0,
+            "n_gqa": getattr(slot, "n_gqa", 1) or 1,
+            "n_expert": getattr(slot, "n_expert", 0) or 0,
+            "tied_embeddings": getattr(slot, "tied_embeddings", False),
+            "arch": getattr(slot, "arch", "") or "",
+        }
+        name = KQ.kquant_type_for(slot.name, tname, slot.shape, info)
+        return QT[name]
+    except Exception:
+        return base
+
+
+KQUANT_TIERS_NAMES = frozenset({
+    "Q2_K", "Q2_K_S", "Q3_K", "Q3_K_S", "Q3_K_M", "Q3_K_L",
+    "Q4_K", "Q4_K_S", "Q4_K_M", "Q5_K", "Q5_K_S", "Q5_K_M", "Q6_K",
+})
 
 
 # ============================================================ 独立量化编码
@@ -459,6 +511,15 @@ def encode_quant(slot, tname: str, qt, f32, im_rows=None) -> bytes:
     if tname == "F8_E4M3":
         import ga_q2_f8 as F8
         return F8.f8_e4m3_encode(f32)
+
+    if tname in KQUANT_TIERS_NAMES:
+        # 目标档位是 K-quant 混合档：必须用 llama.cpp 的 per-tensor 实际类型，
+        # 并优先调用官方 C 量化器以保证与 llama-quantize 逐字节一致。
+        import ga_kquant as KQ
+        actual = actual_type_for(slot, tname)
+        if actual != qt:
+            qt = actual
+        return KQ.kquant_encode(f32, slot.name, tname, qt, im_rows=im_rows)
 
     bs, _ = gguf.quants.GGML_QUANT_SIZES[qt]
     enc = G.quantize_batch(f32.reshape(-1, bs), qt)
@@ -542,7 +603,7 @@ class TensorPool:
         而是现场量化后立即返回，保证调用方一定拿到数据。
         """
         slot = self.slots[name]
-        qt = type_of(tname)
+        qt = actual_type_for(slot, tname)
         raw = bytes(self.mm[slot.src_off:slot.src_off + slot.src_nbytes])
 
         if tname == slot.src_type.name:
@@ -627,7 +688,7 @@ class TensorPool:
                     time.sleep(0.05)
                 if self._stop_flag:
                     break
-                qt = type_of(t)
+                qt = actual_type_for(slot, t)
                 out = self._encode_one(slot, t, qt, f32)
                 self._store(slot, t, out)
                 done += 1
@@ -677,7 +738,7 @@ class TensorPool:
         磁盘预算只约束"新文件"，且允许最后一个文件超一点（否则大张量永远存不下）。
         超预算时仍然放进内存 LRU，保证本次运行可用。
         """
-        expect = slot.nbytes_for(type_of(tname))
+        expect = slot.nbytes_for(actual_type_for(slot, tname))
         if len(out) != expect:
             raise RuntimeError(
                 f"{slot.name} -> {tname}: 期望 {expect} 字节，实际 {len(out)}")
@@ -906,7 +967,7 @@ class Assembler:
         off = 0
         for s in self.slots:
             tname = genes.get(s.name, s.src_type.name)
-            qt = type_of(tname)
+            qt = actual_type_for(s, tname)
             nb = s.nbytes_for(qt)
             if nb < 0:
                 raise RuntimeError(f"{s.name}: 类型 {tname} 与行长 {s.n_per_row} 不兼容")
@@ -1691,7 +1752,9 @@ class SparseAssembler(Assembler):
     def set_type(self, name, tname, path=None):
         """只改 tensor_info 里的 type 字段（4 字节）。"""
         import ga_sparse as SP
-        qt = type_of(tname)
+        slot = self.slots[name] if isinstance(self.slots, dict) else \
+               next((s for s in self.slots if s.name == name), None)
+        qt = actual_type_for(slot, tname) if slot is not None else type_of(tname)
         use = path or self._path
         st = self._state.get(str(use)) if use else None
         tip = (st["ti_pos"] if st else self._ti_pos)
