@@ -126,6 +126,10 @@ def set_sparse_enabled(on: bool):
 
 
 TERNARY_TYPES = ("TQ1_0", "TQ2_0")
+# IQ 系列（imatrix 依赖，易过拟合校准集）
+IQ_TYPES = tuple(t for t in ("IQ1_S", "IQ1_M", "IQ2_XXS", "IQ2_XS",
+                             "IQ2_S", "IQ3_XXS", "IQ3_S", "IQ4_XS", "IQ4_NL")
+               if True)
 ENABLE_TERNARY = True        # TQ1_0 默认开（体积更小）
 # TQ2_0 与 TQ1_0 量化精度相同，但打包更简单、解码更快（体积大约 22%）
 # 默认关闭，用户可用 --enable-tq2 开启

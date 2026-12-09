@@ -67,6 +67,8 @@ def parse_args():
                    help="候选文件目录（默认 F:\\ga_opt_cand；内存盘稀疏会爆）")
     p.add_argument("--no-kquant", action="store_true",
                    help="禁用 K-quant 混合档（默认启用；Q2_K~Q6_K 可参与优化）")
+    p.add_argument("--no-iq", action="store_true",
+                   help="禁用 IQ 系列（只用标准量化；KL 不依赖 imatrix，不易过拟合）")
     p.add_argument("--disable-tq", action="store_true",
                    help="禁用 TQ1_0（默认启用；体积更小）")
     p.add_argument("--enable-tq2", action="store_true",
@@ -174,12 +176,18 @@ def main():
     a = parse_args()
     # K-quant (Q2_K/Q3_K/Q4_K/Q5_K/Q6_K) 是 llama.cpp 混合档位，
     # 与逐张量精确控制冲突，默认从候选中排除
-    if a.no_kquant:
-        from ga_core import KQUANT_TYPES
+    if a.no_kquant or a.no_iq:
+        from ga_core import KQUANT_TYPES, IQ_TYPES
         import ga_core as _C
         _orig_active = _C.active_candidate_types
-        _C.active_candidate_types = lambda: [t for t in _orig_active()
-                                              if t not in KQUANT_TYPES]
+        def _filtered():
+            ts = _orig_active()
+            if a.no_kquant:
+                ts = [t for t in ts if t not in KQUANT_TYPES]
+            if a.no_iq:
+                ts = [t for t in ts if t not in IQ_TYPES]
+            return ts
+        _C.active_candidate_types = _filtered
     C.set_ternary_enabled(not a.disable_tq)
     C.set_tq2_enabled(a.enable_tq2)
     C.set_nvfp4_enabled(a.enable_nvfp4)
