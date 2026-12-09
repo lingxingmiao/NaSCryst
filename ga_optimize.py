@@ -67,6 +67,8 @@ def parse_args():
                    help="候选文件目录（默认 F:\\ga_opt_cand；内存盘稀疏会爆）")
     p.add_argument("--no-kquant", action="store_true",
                    help="禁用 K-quant 混合档（默认启用；Q2_K~Q6_K 可参与优化）")
+    p.add_argument("--enable-q2_0", action="store_true",
+                   help="启用 Q2_0（三值/特殊模型专用，通用 LLM 默认禁用）")
     p.add_argument("--no-iq", action="store_true",
                    help="禁用 IQ 系列（只用标准量化；KL 不依赖 imatrix，不易过拟合）")
     p.add_argument("--disable-tq", action="store_true",
@@ -134,7 +136,7 @@ def build_sensitivity(R, wd: Path, no_rebuild: bool):
     return sf
 
 
-def load_candidates(sf: Path, kl_base: float, genes: dict):
+def load_candidates(sf: Path, kl_base: float, genes: dict, allowed_types=None):
     """从灵敏度表生成候选列表（按 ΔKL 排序）。"""
     d = json.loads(sf.read_text(encoding="utf-8"))
     flat = []
@@ -143,6 +145,8 @@ def load_candidates(sf: Path, kl_base: float, genes: dict):
             continue
         name, tp = key.rsplit("|", 1)
         if genes.get(name) == tp:
+            continue
+        if allowed_types is not None and tp not in allowed_types:
             continue
         delta = v["kl"] - kl_base
         if delta < 0:
@@ -188,6 +192,7 @@ def main():
                 ts = [t for t in ts if t not in IQ_TYPES]
             return ts
         _C.active_candidate_types = _filtered
+    C.set_q2_0_enabled(a.enable_q2_0)
     C.set_ternary_enabled(not a.disable_tq)
     C.set_tq2_enabled(a.enable_tq2)
     C.set_nvfp4_enabled(a.enable_nvfp4)
@@ -217,6 +222,13 @@ def main():
     log(f"目标 {a.target_mib:.1f} MiB，允许范围 {lo_mib:.1f}~{hi_mib:.1f} MiB "
         f"(-{under_tol*100:.2f}% / +{over_tol*100:.2f}%)")
 
+    # --no-iq：基准也必须是非 IQ 类型（忽略用户传的 IQ 基准）
+    if a.no_iq and a.base_type is not None:
+        import ga_core as _C0
+        if a.base_type in _C0.IQ_TYPES:
+            log(f"--no-iq: 忽略用户指定基准 {a.base_type}（IQ 类型）")
+            a.base_type = None
+
     # 自动选基准类型：根据目标体积选最接近（略低）的全模型量化体积
     if a.base_type is None:
         sf0 = wd / "sensitivity.json"
@@ -235,26 +247,29 @@ def main():
                 # K-quant 是 llama.cpp 混合档位，与逐张量控制冲突。
                 # 低于 4bpw 只用 IQ 系列（纯量化类型）。
                 KQUANTS = {"Q2_K", "Q3_K", "Q4_K", "Q5_K", "Q6_K", "Q8_K"}
+                import ga_core as _Ci
                 cands = [(tp, ref + sum(v)) for tp, v in ds.items()
-                         if len(v) >= 200 and (a.no_kquant or tp not in KQUANTS)]
-                cands.append(("IQ3_XXS", ref))
-                # 选体积 <= 目标且最大的
-                fits = [(tp, sz) for tp, sz in cands
-                        if sz <= a.target_mib * 1048576]
-                # 在体积 <= target*1.05 的档里，选 KL 最低的
-                # （从灵敏度表读该类型全模型的平均 KL）
-                def avg_kl(tp):
-                    vals = [v["kl"] for k, v in d0["results"].items()
-                            if k.endswith("|" + tp) and v.get("kl") is not None]
-                    import math
-                    vals = [x for x in vals if not math.isnan(x)]
-                    return sum(vals)/len(vals) if vals else 999.0
-                fits = [(tp, sz) for tp, sz in cands
-                        if sz <= a.target_mib * 1048576 * 1.05]
-                if fits:
-                    auto = min(fits, key=lambda x: avg_kl(x[0]))[0]
+                         if len(v) >= 200
+                         and (a.no_kquant or tp not in KQUANTS)
+                         and (not a.no_iq or tp not in _Ci.IQ_TYPES)]
+                if not a.no_iq:
+                    cands.append(("IQ3_XXS", ref))
+                # 选体积最接近目标的档（避免 avg_kl 失真：
+                # 单张量 ΔKL 表反映的是边际量，不能代表全模型 KL）
+                target_b = a.target_mib * 1048576
+                if a.no_iq:
+                    # 官方实测全模型体积表（MiB）——dsize 累加会失真
+                    official = {"Q1_0":319.2, "Q2_0":559.4, "Q2_K":639.5,
+                                "Q3_K":812.9, "MXFP4":986.4, "Q4_K":1039.8,
+                                "Q4_0":1039.8, "Q4_1":1146.5, "Q5_0":1253.3,
+                                "Q5_K":1253.3, "Q5_1":1360.0, "Q6_K":1480.1,
+                                "Q8_0":1893.8}
+                    avail = [t for t in official
+                             if t in set(x[0] for x in cands)
+                             and (a.enable_q2_0 or t != "Q2_0")]
+                    auto = min(avail, key=lambda t: abs(official[t] - a.target_mib))
                 else:
-                    auto = min(cands, key=lambda x: avg_kl(x[0]))[0]
+                    auto = min(cands, key=lambda x: abs(x[1] - target_b))[0]
             except Exception:
                 pass
         a.base_type = auto or "IQ3_XXS"
@@ -320,7 +335,8 @@ def main():
 
     for rnd in range(a.rounds):
         log(f"=== 第 {rnd+1}/{a.rounds} 轮贪心（批量并行） ===")
-        flat = load_candidates(sf, R.kl_base, genes)
+        _allowed = set(C.active_candidate_types())
+        flat = load_candidates(sf, R.kl_base, genes, allowed_types=_allowed)
         iters = a.iters_per_round
         if iters <= 0:
             n_types = len(C.active_candidate_types())

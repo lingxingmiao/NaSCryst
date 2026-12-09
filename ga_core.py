@@ -156,6 +156,13 @@ TERNARY_TYPES = ("TQ1_0", "TQ2_0")
 # 默认关闭，需要时用 --enable-nvfp4 打开。
 # K-quant 混合档位（llama.cpp 自动按重要性分配类型，与逐张量精确控制冲突）
 KQUANT_TYPES = ("Q2_K", "Q3_K", "Q4_K", "Q5_K", "Q6_K", "Q8_K")
+# Q2_0 是为三值/特殊模型设计，通用 LLM 上 KL 爆炸，默认禁用
+Q2_0_TYPES = ("Q2_0",)
+ENABLE_Q2_0 = False
+
+def set_q2_0_enabled(on: bool):
+    global ENABLE_Q2_0
+    ENABLE_Q2_0 = bool(on)
 
 NVFP4_TYPES = ("NVFP4",)
 ENABLE_NVFP4 = False
@@ -174,6 +181,8 @@ def active_candidate_types():
         if t in TERNARY_TYPES and not ENABLE_TERNARY:
             continue
         if t == "TQ2_0" and not ENABLE_TQ2:
+            continue
+        if t in Q2_0_TYPES and not ENABLE_Q2_0:
             continue
         if t in NVFP4_TYPES and not ENABLE_NVFP4:
             continue
