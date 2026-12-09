@@ -38,7 +38,7 @@ pip install gguf
 
 ### 临时目录说明
 
-优化过程会频繁生成、评估并删除临时 GGUF 文件，I/O 压力大。推荐使用 **内存盘**（如 ImDisk/RamDisk）或 **PCIe 5.0 及以上固态硬盘**作为 `--workdir` 和 `--cand-dir`。
+优化过程会频繁生成、评估并删除临时 GGUF 文件，I/O 压力大。推荐使用 **内存盘**（如 ImDisk/RamDisk）、 **PCIe 5.0 及以上固态硬盘** 、 **50盘及以上的机械硬盘组RAID0** 作为 `--workdir` 和 `--cand-dir`。
 
 ### 2. 生成 imatrix 与 KL 基准
 
