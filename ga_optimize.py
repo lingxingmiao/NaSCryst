@@ -346,7 +346,23 @@ def main():
     for rnd in range(a.rounds):
         log(f"=== 第 {rnd+1}/{a.rounds} 轮贪心（批量并行） ===")
         _allowed = set(C.active_candidate_types())
-        flat = load_candidates(sf, R.kl_base, genes, allowed_types=_allowed)
+        if a.no_iq:
+            # 旧灵敏度表的 kl 是 IQ3_XXS 基准下的，对 Q2_K 等非 IQ 基准不适用。
+            # 生成全量候选：每个可量化张量 × 每种允许类型，按体积效率排序。
+            flat = []
+            bpw = {t: C.BPW_VALUE.get(t, 4) for t in _allowed}
+            for name, cur_tp in genes.items():
+                if name not in R.by_name or not R.by_name[name].quantizable:
+                    continue
+                for tp in _allowed:
+                    if tp == cur_tp:
+                        continue
+                    # delta 用 bpw 差近似（负=降档省体积，正=升档）
+                    flat.append(((bpw[tp] - bpw.get(cur_tp, 4)) * 0.001, name, tp))
+            flat.sort()
+            log(f"--no-iq 模式：生成 {len(flat)} 个全量候选（不依赖 IQ 灵敏度表）")
+        else:
+            flat = load_candidates(sf, R.kl_base, genes, allowed_types=_allowed)
         iters = a.iters_per_round
         if iters <= 0:
             n_types = len(C.active_candidate_types())
