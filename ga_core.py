@@ -338,6 +338,12 @@ class TensorSlot:
     sizing: dict = field(default_factory=dict)
 
     def nbytes_for(self, qt: QT) -> int:
+        # actual_type_for 返回字符串名，这里统一转成枚举
+        if isinstance(qt, str):
+            try:
+                qt = QT[qt]
+            except KeyError:
+                qt = G.FTYPES[qt][0] if qt in G.FTYPES else QT.F32
         if qt in G.SCALAR:
             return self.nrows * self.n_per_row * G.SCALAR[qt]
         bs, ts = gguf.quants.GGML_QUANT_SIZES[qt]
@@ -426,9 +432,9 @@ def actual_type_for(slot, tname: str):
             "arch": getattr(slot, "arch", "") or "",
         }
         name = KQ.kquant_type_for(slot.name, tname, slot.shape, info)
-        return name if isinstance(name, str) else getattr(name, "name", str(name))
+        return QT[name] if isinstance(name, str) else name
     except Exception:
-        return tname if isinstance(tname, str) else tname.name
+        return base
 
 
 KQUANT_TIERS_NAMES = frozenset({
