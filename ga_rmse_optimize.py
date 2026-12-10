@@ -14,8 +14,10 @@ from pathlib import Path
 sys.path.insert(0, r"E:\LlamaFactory\FengMang")
 import numpy as np
 import ga_core as C
+import struct
+import ga_sparse as SP
 
-TABLE = Path(r"E:\LlamaFactory\rmse_work\rmse_table_imx.json")
+TABLE = Path(r"E:\LlamaFactory\rmse_work\rmse_table_l2.json")
 SRC = r"C:\Users\FengMang\Downloads\Hy-MT3-1.8B.f16.gguf"
 TARGET_MIB = 640
 
@@ -30,7 +32,14 @@ def solve(table_path, target_mib):
     for name, types in data.items():
         o = {}
         for tp, v in types.items():
-            o[tp] = (v["err2"], v["size"])
+            # 归一化：用相对平方误差 err2/mag2 = rel_rmse^2
+            # 原始 err2 随元素数线性增长，会让背包只保大张量
+            rel = v.get("rel_rmse")
+            if rel is not None:
+                norm_err = rel * rel
+            else:
+                norm_err = v["err2"]   # fallback
+            o[tp] = (norm_err, v["size"])
         if o:
             opts[name] = o
 
@@ -82,3 +91,35 @@ if __name__ == "__main__":
                                "target_mib": TARGET_MIB}, ensure_ascii=False),
                    encoding="utf-8")
     print(f"保存 {out}")
+
+    # ---- 实测 KL 验证（必须）----
+    import sys
+    from pathlib import Path
+    CAL = r"I:\hymt3_imatrix\hymt3_calib_4MiB.txt"
+    WD = Path(r"E:\LlamaFactory\rmse_work")
+    from ga_sensitivity_fast import FastSensitivity
+    R = FastSensitivity(SRC, r"Z:\sens\imatrix.gguf", CAL, WD,
+                        base_type="IQ3_XXS", chunks=4, devices=(0,), workers=1,
+                        log=lambda m: print(m, flush=True))
+    R.ev.prepare_base(SRC, WD)
+
+    # 补齐 genes 里缺失的固定张量
+    full = {s.name: g.get(s.name, s.src_type.name) for s in R.slots}
+    probe = WD / "rmse_probe.gguf"
+    asm = C.SparseAssembler(R.lr, R.slots, None, log=lambda m: None)
+    asm.prepare(full, probe)
+    st = asm._state[str(probe)]
+    mm = np.memmap(SRC, dtype=np.uint8, mode="r")
+    for s in R.slots:
+        tn = full[s.name]
+        data = (bytes(mm[s.src_off:s.src_off+s.src_nbytes])
+                if not s.quantizable else R._encode(s.name, tn))
+        if data is None:
+            continue
+        act = C.actual_type_for(s, tn)
+        if not isinstance(act, str):
+            act = getattr(act, "name", str(act))
+        SP.write_at(probe, st["head_len"]+st["data_off"][s.name], data)
+        SP.write_at(probe, st["ti_pos"][s.name], struct.pack("<I", int(C.type_of(act))))
+    kl = R.ev.eval_one(probe, verbose=True)
+    print(f"背包解实测 KL={kl:.6f} (官方 IQ3_XXS=0.300297)", flush=True)
