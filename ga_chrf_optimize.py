@@ -724,7 +724,7 @@ def parse_args():
     p.add_argument("--target-mib", type=float, default=640)
     p.add_argument("--over-tol", type=float, default=None)
     p.add_argument("--under-tol", type=float, default=None)
-    p.add_argument("--base-type", default="IQ3_XXS")
+    p.add_argument("--base-type", default=None)
     p.add_argument("--init-genes", default=None, help="起点基因 JSON（可选）")
     p.add_argument("--rounds", type=int, default=1)
     p.add_argument("--limit", type=int, default=0, help="每轮最多候选数（0=全部）")
