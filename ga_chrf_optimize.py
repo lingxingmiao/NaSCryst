@@ -329,7 +329,7 @@ class ChrF2Optimizer:
         # 数据准备（复用 FastSensitivity：slots / f32 / imatrix / 编码缓存）
         self.R = FastSensitivity(
             args.src, args.imatrix, str(SRC_REF), self.wd,
-            base_type=args.base_type or "IQ3_XXS", chunks=4,
+            base_type=args.base_type or ("Q2_K" if args.no_iq else "IQ3_XXS"), chunks=4,
             devices=(0,), workers=1, log=log)
         self.lr = self.R.lr
         self.slots = self.R.slots
@@ -367,7 +367,7 @@ class ChrF2Optimizer:
             log(f"从 {args.init_genes} 载入起点基因")
         else:
             self.genes = dict(self.R.base_genes)
-            log(f"起点：全模型 {args.base_type or 'IQ3_XXS'} 配置")
+            log(f"起点：全模型 {args.base_type or ('Q2_K' if args.no_iq else 'IQ3_XXS')} 配置")
 
         # 统计
         self.n_eval = 0
@@ -425,6 +425,8 @@ class ChrF2Optimizer:
                 if tp == cur:
                     continue
                 if not self.a.with_kquant and tp in C.KQUANT_TYPES:
+                    continue
+                if self.a.no_iq and tp in C.IQ_TYPES:
                     continue
                 if tp in ("Q2_0", "NVFP4"):
                     continue
@@ -735,6 +737,7 @@ def parse_args():
     p.add_argument("--diverse", action="store_true",
                    help="候选去重：每种 (族, 类型) 组合最多 1 个，便于 mini 实验覆盖多样改动")
     p.add_argument("--with-kquant", action="store_true", help="允许 K-quant 混合档候选")
+    p.add_argument("--no-iq", action="store_true", help="排除 IQ 系列（纯 K-quant/标准量化模式）")
     p.add_argument("--port", type=int, default=17820)
     p.add_argument("--progress-every", type=int, default=20)
     p.add_argument("--out", default=None)
