@@ -524,7 +524,11 @@ def main():
                 cbytes = sl.nbytes_for(C.type_of(cur_tp))
             except Exception:
                 continue
-            for tp in C.neighboring_types(cur_tp, sl.allowed_types(), hops=1):
+            for tp in C.neighboring_types(
+                    cur_tp,
+                    [t for t in sl.allowed_types()
+                     if t in set(C.active_candidate_types())],
+                    hops=1):
                 if C.BPW_VALUE.get(tp, 4) >= cb:
                     continue
                 try:
@@ -572,7 +576,11 @@ def main():
                 cbytes = sl.nbytes_for(C.type_of(cur_tp))
             except Exception:
                 continue
-            for tp in C.neighboring_types(cur_tp, sl.allowed_types(), hops=1):
+            for tp in C.neighboring_types(
+                    cur_tp,
+                    [t for t in sl.allowed_types()
+                     if t in set(C.active_candidate_types())],
+                    hops=1):
                 if C.BPW_VALUE.get(tp, 4) <= cb:
                     continue
                 try:
